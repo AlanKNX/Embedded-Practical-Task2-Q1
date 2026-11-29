@@ -1,69 +1,43 @@
-| Supported Targets | ESP32 | ESP32-C2 | ESP32-C3 | ESP32-C5 | ESP32-C6 | ESP32-C61 | ESP32-H2 | ESP32-H21 | ESP32-P4 | ESP32-S2 | ESP32-S3 |
-| ----------------- | ----- | -------- | -------- | -------- | -------- | --------- | -------- | --------- | -------- | -------- | -------- |
+# Practical Task 2 — Question 1: Round-Robin Scheduling (Pump-Station Beacon Controller)
 
-# Blink Example
+FreeRTOS round-robin time-slicing implementation on the **Seeed Studio XIAO ESP32-C3** using ESP-IDF (v5.5.5). Three equal-priority beacon tasks share a single RISC-V core with a **~15 ms** scheduler quantum (`CONFIG_FREERTOS_HZ=67`), driving three status LEDs concurrently while a decoupled Display task updates a 0.91" 128×32 SSD1306 OLED over I2C.
 
-(See the README.md file in the upper level 'examples' directory for more information about examples.)
+---
 
-This example demonstrates how to blink a LED by using the GPIO driver or using the [led_strip](https://components.espressif.com/component/espressif/led_strip) library if the LED is addressable e.g. [WS2812](https://cdn-shop.adafruit.com/datasheets/WS2812B.pdf). The `led_strip` library is installed via [component manager](main/idf_component.yml).
+## Hardware Pinout
 
-## How to Use Example
+| Signal / Peripheral | XIAO ESP32-C3 Pin | Connection / Notes |
+| :--- | :--- | :--- |
+| **Red LED (Task A)** | `GPIO3` (D1) | 220 Ω series resistor to GND |
+| **Green LED (Task B)** | `GPIO4` (D2) | 220 Ω series resistor to GND |
+| **Yellow LED (Task C)** | `GPIO5` (D3) | 220 Ω series resistor to GND |
+| **OLED SDA** | `GPIO6` (D4) | SSD1306 128×32 I2C (`0x3C`) |
+| **OLED SCL** | `GPIO7` (D5) | SSD1306 128×32 I2C (`0x3C`) |
+| **OLED VCC / GND** | `3V3` / `GND` | 3.3 V power supply |
 
-Before project configuration and build, be sure to set the correct chip target using `idf.py set-target <chip_name>`.
+---
 
-### Hardware Required
+## FreeRTOS Configuration & Task Design
 
-* A development board with normal LED or addressable LED on-board (e.g., ESP32-S3-DevKitC, ESP32-C6-DevKitC etc.)
-* A USB cable for Power supply and programming
+* **Tick Rate & Quantum:** `CONFIG_FREERTOS_HZ=67` ($1000 / 67 \approx 14.93\text{ ms}$ per tick) on single-core ESP32-C3 (`CONFIG_FREERTOS_UNICORE=y`) with `configUSE_PREEMPTION=1` and `configUSE_TIME_SLICING=1`.
+* **Non-Blocking Timing:** Beacon tasks poll `esp_timer_get_time()` against absolute deadlines instead of calling `vTaskDelay()`, keeping active tasks in the **Ready** state so the tick interrupt rotates them via round-robin time slicing.
+* **Decoupled OLED Display:** A dedicated `Display` task (Priority `5`) waits on a FreeRTOS queue (`xQueueSend(..., 0)` from beacon tasks) so I2C writes and UART printing never block or skew LED timing.
+* **RAM Evidence Capture:** Blink transitions (`ON`/`OFF`/`DONE`) and context-switch gaps (`> 2 ms`) are recorded in RAM and printed over serial once all beacon tasks finish and call `vTaskDelete(NULL)`.
 
-See [Development Boards](https://www.espressif.com/en/products/devkits) for more information about it.
+| Task | LED | Priority | Blink Pattern | Cycles | Expected Finish |
+| :--- | :--- | :---: | :--- | :---: | :---: |
+| **Task A** | Red (`GPIO3`) | `1` | 200 ms ON / 200 ms OFF | 5 | ~2.0 s |
+| **Task B** | Green (`GPIO4`) | `1` | 300 ms ON / 300 ms OFF | 5 | ~3.0 s |
+| **Task C** | Yellow (`GPIO5`) | `1` | 100 ms ON / 100 ms OFF | 5 | ~1.0 s |
+| **Display** | OLED (`I2C`) | `5` | Queue-driven status display | — | Continuous |
 
-### Configure the Project
+---
 
-Open the project configuration menu (`idf.py menuconfig`).
-
-In the `Example Configuration` menu:
-
-* Select the LED type in the `Blink LED type` option.
-  * Use `GPIO` for regular LED
-  * Use `LED strip` for addressable LED
-* If the LED type is `LED strip`, select the backend peripheral
-  * `RMT` is only available for ESP targets with RMT peripheral supported
-  * `SPI` is available for all ESP targets
-* Set the GPIO number used for the signal in the `Blink GPIO number` option.
-* Set the blinking period in the `Blink period in ms` option.
-
-### Build and Flash
-
-Run `idf.py -p PORT flash monitor` to build, flash and monitor the project.
-
-(To exit the serial monitor, type ``Ctrl-]``.)
-
-See the [Getting Started Guide](https://docs.espressif.com/projects/esp-idf/en/latest/get-started/index.html) for full steps to configure and use ESP-IDF to build projects.
-
-## Example Output
-
-As you run the example, you will see the LED blinking, according to the previously defined period. For the addressable LED, you can also change the LED color by setting the `led_strip_set_pixel(led_strip, 0, 16, 16, 16);` (LED Strip, Pixel Number, Red, Green, Blue) with values from 0 to 255 in the [source file](main/blink_example_main.c).
+## Repository Structure
 
 ```text
-I (315) example: Example configured to blink addressable LED!
-I (325) example: Turning the LED OFF!
-I (1325) example: Turning the LED ON!
-I (2325) example: Turning the LED OFF!
-I (3325) example: Turning the LED ON!
-I (4325) example: Turning the LED OFF!
-I (5325) example: Turning the LED ON!
-I (6325) example: Turning the LED OFF!
-I (7325) example: Turning the LED ON!
-I (8325) example: Turning the LED OFF!
-```
-
-Note: The color order could be different according to the LED model.
-
-The pixel number indicates the pixel position in the LED strip. For a single LED, use 0.
-
-## Troubleshooting
-
-* If the LED isn't blinking, check the GPIO or the LED type selection in the `Example Configuration` menu.
-
-For any technical queries, please open an [issue](https://github.com/espressif/esp-idf/issues) on GitHub. We will get back to you soon.
+├── CMakeLists.txt          # Top-level ESP-IDF project configuration
+├── sdkconfig               # Saved FreeRTOS tick configuration (CONFIG_FREERTOS_HZ=67)
+└── main/
+    ├── CMakeLists.txt      # Component dependencies (esp_driver_i2c, esp_driver_gpio, esp_timer)
+    └── main.c              # Beacon tasks, Display task, and RAM time-slice logger
